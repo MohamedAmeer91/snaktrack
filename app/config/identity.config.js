@@ -125,11 +125,8 @@ export const identityCopy = Object.freeze({
       return `${request.snack} rejected for ${request.requester}. Snack exposure remains unowned. We love you.`;
     },
     notFound: "Snack request could not be located in the liability register. We love to listen.",
-    weeklyLimitExceeded(request) {
-      return (
-        `${request.requester} has already used this week's snack allowance. ` +
-        `${request.snack} cannot be approved again until next week. We see you.`
-      );
+    missingStartDate(request) {
+      return `${request.requester} does not have a snack tenure record for ${request.snack}. You matter here.`;
     },
     budgetOverride(request, budget, overage) {
       return (
@@ -179,6 +176,7 @@ export const identityCopy = Object.freeze({
       itemCost: "Retail Price",
       status: "Current Status",
       requestedAt: "Requested Date",
+      tenure: "Employee Tenure",
       notes: "Notes",
     }),
   }),

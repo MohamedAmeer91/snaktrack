@@ -1,24 +1,17 @@
 import dashboardTemplate from "../templates/snack-dashboard.html?raw";
 import { identityCopy as defaultIdentity } from "../config/identity.config.js";
-import { approveSnackRequest } from "../services/approval-rules.service.js";
+import {
+  approveSnackRequest,
+  getEmployeeTenureAtRequest,
+} from "../services/approval-rules.service.js";
 import {
   formatRequestAge,
   LOCAL_DEMO_REQUEST_DATE,
 } from "../services/snack-requests.service.js";
-import overBudgetOverrideTemplate from "../templates/budget-variance/over-budget-override.html?raw";
 
 const PAGE_SIZE = 50;
 const REQUESTER_PRICE_CAP = 30;
 const URL_STATUS_FILTERS = new Set(["pending", "approved", "rejected"]);
-const REVIEWABLE_STATUSES = new Set(["pending", "needs-override"]);
-const SORT_COMPARATORS = {
-  id: (a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }),
-  requester: (a, b) => a.requester.localeCompare(b.requester),
-  snack: (a, b) => a.snack.localeCompare(b.snack),
-  itemCost: (a, b) => Number(a.itemCost) - Number(b.itemCost),
-  status: (a, b) => a.status.localeCompare(b.status),
-  requestedAt: (a, b) => new Date(a.requestedAt) - new Date(b.requestedAt),
-};
 const ACTING_USERS = Object.freeze({
   administrator: "ADMINISTRATOR",
   sampleEmployee: "SAMPLE EMPLOYEE",
@@ -38,11 +31,7 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
   };
   let activeReviewRequestId = null;
   let shouldFocusReviewModal = false;
-  let reviewBudgetIssue = null; // { requestId, message } | null — set when Approve was blocked on budget
   let today = todayDefault();
-  let searchQuery = "";
-  let sortKey = null;
-  let sortDirection = "asc";
 
   function todayDefault() {
     const now = new Date();
@@ -80,42 +69,16 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
       (request) => request.requestedAt.slice(0, 10) <= today,
     );
     const statusFilter = getStatusFilterFromUrl();
-    const statusFiltered =
-      statusFilter === null
-        ? asOfRequests
-        : URL_STATUS_FILTERS.has(statusFilter)
-          ? asOfRequests.filter((request) => request.status === statusFilter)
-          : [];
 
-    return getSortedRequests(getSearchFilteredRequests(statusFiltered));
-  }
-
-  function getSearchFilteredRequests(requests) {
-    const query = searchQuery.trim().toLowerCase();
-
-    if (!query) {
-      return requests;
+    if (statusFilter === null) {
+      return asOfRequests;
     }
 
-    return requests.filter((request) =>
-      [request.requester, request.snack, request.department, request.id].some((field) =>
-        String(field ?? "").toLowerCase().includes(query),
-      ),
-    );
-  }
-
-  function getSortedRequests(requests) {
-    const comparator = sortKey && SORT_COMPARATORS[sortKey];
-
-    if (!comparator) {
-      return requests;
+    if (!URL_STATUS_FILTERS.has(statusFilter)) {
+      return [];
     }
 
-    const directionMultiplier = sortDirection === "desc" ? -1 : 1;
-
-    // .slice() before .sort(): never mutate the array passed in, matching the
-    // existing .filter()/.slice()/.map()-only idiom used everywhere else here.
-    return requests.slice().sort((a, b) => comparator(a, b) * directionMultiplier);
+    return asOfRequests.filter((request) => request.status === statusFilter);
   }
 
   function getStatusFilterFromUrl() {
@@ -139,7 +102,6 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
 
     root.innerHTML = dashboardTemplate;
     renderStaticCopy();
-    renderSortIndicators();
     renderNotice(root.querySelector("[data-notice]"));
     renderActingUserSwitch(root.querySelector("[data-acting-user]"));
     renderRequesterForm(root.querySelector("[data-requester-form]"));
@@ -150,8 +112,6 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
     bindActingUserDateOverride();
     bindRequestForm();
     bindPaginationButtons();
-    bindRequestSearchInput();
-    bindSortableHeaders();
     bindReviewButtons();
     bindReviewModalButtons();
     focusReviewModalIfRequested();
@@ -183,19 +143,6 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
         ...identity.dashboard.complianceItems.map(renderComplianceItem),
       );
     }
-  }
-
-  function renderSortIndicators() {
-    root.querySelectorAll("[data-sort-key]").forEach((th) => {
-      const isActive = th.dataset.sortKey === sortKey;
-
-      th.classList.toggle("is-sorted", isActive);
-      th.setAttribute(
-        "aria-sort",
-        isActive ? (sortDirection === "asc" ? "ascending" : "descending") : "none",
-      );
-      th.dataset.sortDirection = isActive ? sortDirection : "";
-    });
   }
 
   function renderComplianceItem(item) {
@@ -238,29 +185,8 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
 
     workflowNode.hidden = false;
     renderSummary(workflowNode.querySelector("[data-summary]"), statusCounts);
-    renderRequestControls(workflowNode.querySelector("[data-request-controls]"));
     renderPagination(workflowNode.querySelector("[data-pagination]"), requestPage);
     renderRequestRows(workflowNode.querySelector("[data-request-list]"), requestPage.visibleRequests);
-  }
-
-  function renderRequestControls(controlsNode) {
-    if (!controlsNode) {
-      return;
-    }
-
-    controlsNode.innerHTML = `
-      <div class="search-holder">
-        <label>
-          <span>Search requests</span>
-          <input
-            type="search"
-            data-request-search-input
-            value="${escapeHtml(searchQuery)}"
-            placeholder="Requester, snack, department, or ID"
-          />
-        </label>
-      </div>
-    `;
   }
 
   function renderActingUserSwitch(actingUserNode) {
@@ -499,7 +425,7 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
   }
 
   function renderActionMarkup(request) {
-    if (!REVIEWABLE_STATUSES.has(request.status)) {
+    if (request.status !== "pending") {
       return `<span class="muted-action">${identity.rowCopy.lockedAction}</span>`;
     }
 
@@ -527,13 +453,12 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
       request = snackRequestsService.getRequestById(activeReviewRequestId);
     } catch {
       activeReviewRequestId = null;
-      reviewBudgetIssue = null;
       modalNode.hidden = true;
       modalNode.replaceChildren();
       return;
     }
 
-    const showOverridePanel = Boolean(reviewBudgetIssue && reviewBudgetIssue.requestId === request.id);
+    const tenure = getEmployeeTenureAtRequest(request);
 
     modalNode.hidden = false;
     modalNode.innerHTML = `
@@ -558,6 +483,7 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
               ${renderReviewDetail(identity.reviewModal.fields.itemCost, formatCurrency(request.itemCost))}
               ${renderReviewDetail(identity.reviewModal.fields.status, formatStatus(request.status))}
               ${renderReviewDetail(identity.reviewModal.fields.requestedAt, request.requestedAt)}
+              ${renderReviewDetail(identity.reviewModal.fields.tenure, tenure.label)}
               ${renderReviewDetail(
                 identity.reviewModal.fields.notes,
                 request.notes || identity.rowCopy.noNotes,
@@ -566,28 +492,12 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
           </div>
           <div class="review-policy-slot" data-budget-warning-slot hidden></div>
         </div>
-        ${
-          showOverridePanel
-            ? overBudgetOverrideTemplate
-            : `
-          <div class="review-modal-actions">
-            <button class="reject-button" type="button" data-modal-action="reject">${identity.rowCopy.rejectAction}</button>
-            <button class="approve-button" type="button" data-modal-action="approve">${identity.rowCopy.approveAction}</button>
-          </div>
-        `
-        }
+        <div class="review-modal-actions">
+          <button class="reject-button" type="button" data-modal-action="reject">${identity.rowCopy.rejectAction}</button>
+          <button class="approve-button" type="button" data-modal-action="approve">${identity.rowCopy.approveAction}</button>
+        </div>
       </section>
     `;
-
-    if (showOverridePanel) {
-      const overrideSection = modalNode.querySelector("[data-over-budget-override]");
-
-      if (overrideSection) {
-        overrideSection.hidden = false;
-      }
-
-      setText("[data-override-message]", reviewBudgetIssue.message);
-    }
   }
 
   function renderReviewDetail(label, value) {
@@ -715,65 +625,11 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
     });
   }
 
-  function bindRequestSearchInput() {
-    const input = root.querySelector("[data-request-search-input]");
-
-    if (!input) {
-      return;
-    }
-
-    input.addEventListener("input", () => {
-      const cursorPosition = input.selectionStart;
-
-      searchQuery = input.value;
-      currentPage = 1;
-      activeReviewRequestId = null;
-      shouldFocusReviewModal = false;
-      renderDashboard();
-
-      const nextInput = root.querySelector("[data-request-search-input]");
-
-      if (nextInput) {
-        nextInput.focus();
-        nextInput.setSelectionRange(cursorPosition, cursorPosition);
-      }
-    });
-  }
-
-  function bindSortableHeaders() {
-    root.querySelectorAll("[data-sort-key]").forEach((th) => {
-      const activate = () => {
-        const key = th.dataset.sortKey;
-
-        if (sortKey === key) {
-          sortDirection = sortDirection === "asc" ? "desc" : "asc";
-        } else {
-          sortKey = key;
-          sortDirection = "asc";
-        }
-
-        currentPage = 1;
-        activeReviewRequestId = null;
-        shouldFocusReviewModal = false;
-        renderDashboard();
-      };
-
-      th.addEventListener("click", activate);
-      th.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          activate();
-        }
-      });
-    });
-  }
-
   function bindReviewButtons() {
     root.querySelectorAll("[data-action='review']").forEach((button) => {
       button.addEventListener("click", () => {
         activeReviewRequestId = button.dataset.requestId;
         shouldFocusReviewModal = true;
-        reviewBudgetIssue = null;
         renderDashboard();
       });
     });
@@ -794,64 +650,14 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
 
     const approveButton = root.querySelector("[data-modal-action='approve']");
     const rejectButton = root.querySelector("[data-modal-action='reject']");
-    const overrideCheckbox = root.querySelector("[data-override-confirmation]");
-    const overrideApproveButton = root.querySelector("[data-override-action]");
 
     if (approveButton) {
       approveButton.addEventListener("click", () => {
         const request = snackRequestsService.getRequestById(activeReviewRequestId);
-        const result = approveSnackRequest(request, snackRequestsService.getRequests(), today);
+        const result = approveSnackRequest(request);
 
         if (result.ok) {
           snackRequestsService.updateRequestStatus(request.id, result.status);
-          reviewBudgetIssue = null;
-          activeReviewRequestId = null;
-          shouldFocusReviewModal = false;
-          notice = { tone: "success", text: result.message };
-          renderDashboard();
-          focusAfterReviewClose(request.id);
-          return;
-        }
-
-        if (result.code === "requires-budget-override") {
-          reviewBudgetIssue = { requestId: request.id, message: result.message };
-          shouldFocusReviewModal = true;
-          renderDashboard();
-          return;
-        }
-
-        activeReviewRequestId = null;
-        shouldFocusReviewModal = false;
-        reviewBudgetIssue = null;
-        notice = { tone: "warning", text: result.message };
-        renderDashboard();
-        focusAfterReviewClose(request.id);
-      });
-    }
-
-    if (overrideCheckbox && overrideApproveButton) {
-      overrideApproveButton.disabled = !overrideCheckbox.checked;
-      overrideCheckbox.addEventListener("change", () => {
-        overrideApproveButton.disabled = !overrideCheckbox.checked;
-      });
-    }
-
-    if (overrideApproveButton) {
-      overrideApproveButton.addEventListener("click", () => {
-        if (!overrideCheckbox || !overrideCheckbox.checked) {
-          return;
-        }
-
-        const request = snackRequestsService.getRequestById(activeReviewRequestId);
-        const result = approveSnackRequest(
-          { ...request, overrideApproved: true },
-          snackRequestsService.getRequests(),
-          today,
-        );
-
-        if (result.ok) {
-          snackRequestsService.updateRequestStatus(request.id, result.status);
-          reviewBudgetIssue = null;
           activeReviewRequestId = null;
           shouldFocusReviewModal = false;
           notice = { tone: "success", text: result.message };
@@ -868,7 +674,6 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
         snackRequestsService.updateRequestStatus(request.id, "rejected");
         activeReviewRequestId = null;
         shouldFocusReviewModal = false;
-        reviewBudgetIssue = null;
         notice = { tone: "warning", text: identity.notices.rejected(request) };
         renderDashboard();
         focusAfterReviewClose(request.id);
@@ -881,7 +686,6 @@ export function createSnackDashboard({ root, snackRequestsService, identity = de
 
     activeReviewRequestId = null;
     shouldFocusReviewModal = false;
-    reviewBudgetIssue = null;
     renderDashboard();
     focusAfterReviewClose(requestId);
   }
