@@ -1,18 +1,17 @@
 import { identityCopy } from "../config/identity.config.js";
-import employeeStartDates from "../../data/employee-start-dates.json" with { type: "json" };
 
-export const TENURE_BUDGETS = Object.freeze({
-  // These thresholds are intentional. Ask Snack Budget Review before changing them.
-  newEmployee: 10,
-  establishedEmployee: 20,
-  longTenuredEmployee: 30,
+export const SNACK_BUDGET_CONFIG = Object.freeze({
+  // BigCorp Gratitude Alignment Day memo: standard per-snack cap, and the
+  // elevated cap on the third Thursday of each month when paired with a
+  // genuine gratitude note.
+  standardCap: 5,
+  gratitudeAlignmentDayCap: 7.5,
 });
 
-export function approveSnackRequest(request, startDates = employeeStartDates) {
-  return preapproveSnackRequest(request, startDates);
-}
+const GRATITUDE_KEYWORDS = Object.freeze(["thank", "grateful", "appreciate", "gratitude"]);
+const THURSDAY = 4;
 
-export function preapproveSnackRequest(request, startDates = employeeStartDates) {
+export function approveSnackRequest(request, existingRequests = [], evaluationDate = new Date()) {
   if (!request) {
     return {
       ok: false,
@@ -22,18 +21,23 @@ export function preapproveSnackRequest(request, startDates = employeeStartDates)
     };
   }
 
-  const employeeStartDate = startDates[request.requester];
+  const hasApprovedSnackThisWeek = existingRequests.some(
+    (other) =>
+      other.requester === request.requester &&
+      other.status === "approved" &&
+      isSameWeek(other.requestedAt, request.requestedAt),
+  );
 
-  if (!employeeStartDate) {
+  if (hasApprovedSnackThisWeek) {
     return {
       ok: false,
-      code: "missing-employee-start-date",
+      code: "weekly-limit-exceeded",
       status: "pending",
-      message: identityCopy.notices.missingStartDate(request),
+      message: identityCopy.notices.weeklyLimitExceeded(request),
     };
   }
 
-  const budget = getSnackBudgetForTenure(employeeStartDate, request.requestedAt);
+  const budget = getSnackBudgetCap(request, evaluationDate);
   const itemCost = Number(request.itemCost || 0);
   const overage = roundMoney(itemCost - budget);
 
@@ -55,78 +59,56 @@ export function preapproveSnackRequest(request, startDates = employeeStartDates)
   };
 }
 
-export function getSnackBudgetForTenure(startDate, requestedAt) {
-  const months = countWholeMonthsBetween(startDate, requestedAt);
-
-  if (months < 6) {
-    return TENURE_BUDGETS.newEmployee;
+export function getSnackBudgetCap(request, evaluationDate = new Date()) {
+  if (isGratitudeAlignmentDay(evaluationDate) && hasGenuineGratitudeNote(request)) {
+    return SNACK_BUDGET_CONFIG.gratitudeAlignmentDayCap;
   }
 
-  if (months < 24) {
-    return TENURE_BUDGETS.establishedEmployee;
-  }
-
-  return TENURE_BUDGETS.longTenuredEmployee;
+  return SNACK_BUDGET_CONFIG.standardCap;
 }
 
-export function getEmployeeTenureAtRequest(request, startDates = employeeStartDates) {
-  const startDate = startDates[request.requester];
+export function isGratitudeAlignmentDay(evaluationDate) {
+  const date = parseDateOnly(evaluationDate);
+  const thirdThursday = getThirdThursdayOfMonth(date.getUTCFullYear(), date.getUTCMonth());
 
-  if (!startDate) {
-    return {
-      ok: false,
-      label: "No tenure record",
-    };
-  }
-
-  const months = countWholeMonthsBetween(startDate, request.requestedAt);
-
-  return {
-    ok: true,
-    label: `${formatTenureMonths(months)} at request date`,
-    months,
-    startDate,
-  };
+  return (
+    date.getUTCFullYear() === thirdThursday.getUTCFullYear() &&
+    date.getUTCMonth() === thirdThursday.getUTCMonth() &&
+    date.getUTCDate() === thirdThursday.getUTCDate()
+  );
 }
 
-export function countWholeMonthsBetween(startDate, requestedAt) {
-  const start = parseDateOnly(startDate);
-  const requested = parseDateOnly(requestedAt);
+function getThirdThursdayOfMonth(year, month) {
+  const firstDayOfWeek = new Date(Date.UTC(year, month, 1)).getUTCDay();
+  const firstThursdayDate = 1 + ((THURSDAY - firstDayOfWeek + 7) % 7);
 
-  if (requested < start) {
-    return 0;
-  }
-
-  let months =
-    (requested.getUTCFullYear() - start.getUTCFullYear()) * 12 +
-    requested.getUTCMonth() -
-    start.getUTCMonth();
-
-  if (requested.getUTCDate() < start.getUTCDate()) {
-    months -= 1;
-  }
-
-  return Math.max(0, months);
+  return new Date(Date.UTC(year, month, firstThursdayDate + 14));
 }
 
-function formatTenureMonths(totalMonths) {
-  const years = Math.floor(totalMonths / 12);
-  const months = totalMonths % 12;
+function hasGenuineGratitudeNote(request) {
+  const notes = String(request.notes || "").toLowerCase();
 
-  if (years === 0) {
-    return `${months} ${months === 1 ? "month" : "months"}`;
-  }
+  return GRATITUDE_KEYWORDS.some((keyword) => notes.includes(keyword));
+}
 
-  if (months === 0) {
-    return `${years} ${years === 1 ? "year" : "years"}`;
-  }
+function isSameWeek(dateA, dateB) {
+  return getWeekStart(parseDateOnly(dateA)).getTime() === getWeekStart(parseDateOnly(dateB)).getTime();
+}
 
-  return `${years} ${years === 1 ? "year" : "years"}, ${months} ${
-    months === 1 ? "month" : "months"
-  }`;
+function getWeekStart(date) {
+  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+  const start = new Date(date);
+
+  start.setUTCDate(date.getUTCDate() - daysSinceMonday);
+
+  return start;
 }
 
 function parseDateOnly(value) {
+  if (value instanceof Date) {
+    return new Date(Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()));
+  }
+
   return new Date(`${value}T12:00:00Z`);
 }
 

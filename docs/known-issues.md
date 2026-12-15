@@ -1,6 +1,6 @@
 # Known Issues
 
-- Snack budget rules are split between request data, employee start-date data, and approval code.
+- Snack budget rules are split between request data and approval code.
 - The dashboard still shows old approved and rejected requests in the default view.
 - The local data file is a demo feed. It is not connected to the old Microsoft Access snack database.
 - The word "almonds" appears in several places without a linked incident report.

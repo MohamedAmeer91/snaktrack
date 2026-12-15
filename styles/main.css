@@ -843,6 +843,34 @@ h1 {
   text-transform: uppercase;
 }
 
+.request-table thead th[data-sort-key] {
+  cursor: pointer;
+  user-select: none;
+}
+
+.request-table thead th[data-sort-key]:hover,
+.request-table thead th[data-sort-key]:focus-visible {
+  background: oklch(0.91 0.035 92);
+}
+
+.request-table thead th[data-sort-key]::after {
+  content: "\2195";
+  margin-left: var(--space-2xs);
+  opacity: 0.35;
+}
+
+.request-table thead th[data-sort-key].is-sorted::after {
+  opacity: 1;
+}
+
+.request-table thead th[data-sort-key][data-sort-direction="asc"]::after {
+  content: "\2191";
+}
+
+.request-table thead th[data-sort-key][data-sort-direction="desc"]::after {
+  content: "\2193";
+}
+
 .request-table tbody tr:nth-child(even),
 .employee-request-table tbody tr:nth-child(even) {
   background: oklch(0.94 0.006 250);
